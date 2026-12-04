@@ -1,0 +1,102 @@
+# ======================================
+# ENVIRONMENT VARIABLES AND SECRETS
+# ======================================
+
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+secrets.json
+
+# ======================================
+# PYTHON VIRTUAL ENVIRONMENTS
+# ======================================
+
+venv/
+.venv/
+env/
+new_env/
+.conda/
+
+# ======================================
+# PYTHON CACHE
+# ======================================
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# ======================================
+# GENERATED OUTPUT
+# ======================================
+
+output/
+outputs/
+test/output/
+test/outputs/
+test/small_image_test/
+logs/
+*.log
+temp/
+tmp/
+
+# ======================================
+# INPUT IMAGES AND DATASETS
+# ======================================
+
+images/
+uploads/
+datasets/
+data/
+test/images/
+
+# ======================================
+# AI MODELS AND CHECKPOINTS
+# ======================================
+
+models/
+checkpoints/
+.cache/
+huggingface/
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+*.onnx
+*.ckpt
+*.pkl
+
+# ======================================
+# IDE CONFIGURATION
+# ======================================
+
+.vscode/
+.idea/
+
+# ======================================
+# OPERATING SYSTEM FILES
+# ======================================
+
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ======================================
+# BUILD FILES
+# ======================================
+
+build/
+dist/
+*.egg-info/
+
+# Generated test files
+binary_output.jpg
+text_exists_report.json
+
+test*
