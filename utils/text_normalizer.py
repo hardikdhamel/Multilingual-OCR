@@ -1,22 +1,31 @@
-
 import re
 import unicodedata
 
 from collections import Counter
 
+from utils.hallucination_detector import (
+    analyze_hallucinations,
+    reduce_repetitions
+)
+
 
 # ==========================================
-# CLEANING CONFIGURATION
+# CONFIGURATION
 # ==========================================
 
 MIN_LOOP_REPEATS = 8
 MIN_CORRUPT_LENGTH = 120
 MIN_LOOP_COVERAGE = 0.65
+REPETITION_THRESHOLD = 3
 
 
 # ==========================================
-# COMPILED PATTERNS
+# PATTERN DEFINITIONS
 # ==========================================
+
+CONTROL_CHARACTERS = re.compile(
+    r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
+)
 
 LOOP = re.compile(
     r'(.{1,128}?)\1{'
@@ -35,11 +44,10 @@ DESCRIPTION = re.compile(
     re.I
 )
 
-FORMULA = re.compile(
-    r'\$\$[\s\S]*?\$\$'
-    r'|\$[^\n$]+\$'
-    r'|\\\([\s\S]*?\\\)'
-    r'|\\\[[\s\S]*?\\\]'
+DESCRIPTION_KEYWORDS = re.compile(
+    r'\b(?:contains|shows|depicts|checkmark|'
+    r'square|rectangle|background|foreground)\b',
+    re.I
 )
 
 
@@ -58,32 +66,42 @@ def normalize_text(text: str) -> str:
     # Replace tokenizer whitespace markers
     text = text.replace("\u2581", " ")
 
-    # Unicode normalization
-    text = unicodedata.normalize("NFC", text)
-
     # Normalize line endings
     text = text.replace("\r\n", "\n")
     text = text.replace("\r", "\n")
 
-    # Remove unwanted control characters
+    # Normalize Unicode characters
+    text = unicodedata.normalize("NFC", text)
+
+    # Remove invalid control characters
+    text = CONTROL_CHARACTERS.sub("", text)
+
+    # Remove trailing spaces without disturbing
+    # internal table spacing or tabs
+    text = "\n".join(
+        line.rstrip(" ")
+        for line in text.split("\n")
+    )
+
+    # Limit excessive blank lines
     text = re.sub(
-        r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]',
-        '',
+        r"\n{4,}",
+        "\n\n\n",
         text
     )
 
-    return text.strip()
+    return text.strip("\n")
 
 
 # ==========================================
-# REPETITION ANALYSIS
+# REPETITION STATISTICS
 # ==========================================
 
 def repetition_stats(line):
 
     runs = (
         list(LOOP.finditer(line))
-        if len(line) >= 8
+        if len(line) >= MIN_LOOP_REPEATS
         else []
     )
 
@@ -105,10 +123,14 @@ def repetition_stats(line):
 
 
 # ==========================================
-# HYBRID OCR TEXT CLEANING
+# ADVANCED OCR TEXT CLEANING
 # ==========================================
 
-def clean_text(raw: str):
+def clean_text(
+    raw,
+    *,
+    confirmed_repetitions=False
+):
 
     if not isinstance(raw, str):
 
@@ -119,17 +141,12 @@ def clean_text(raw: str):
     changes = []
     warnings = []
 
-    def record(kind, before, after="", **extra):
+    if not raw.strip():
 
-        changes.append({
-            "type": kind,
-            "removed_or_replaced": before,
-            "replacement": after,
-            **extra
-        })
+        return "", changes, warnings
 
     # --------------------------------------
-    # STEP 1: NORMALIZATION
+    # STEP 1: NORMALIZE TEXT
     # --------------------------------------
 
     text = normalize_text(raw)
@@ -138,16 +155,48 @@ def clean_text(raw: str):
 
         changes.append({
             "type": "normalization",
-            "tokenizer_symbols": raw.count("\u2581")
+            "tokenizer_symbols": raw.count("\u2581"),
+            "before_characters": len(raw),
+            "after_characters": len(text)
         })
 
     # --------------------------------------
-    # STEP 2: LINE-LEVEL CLEANING
+    # STEP 2: HALLUCINATION ANALYSIS
     # --------------------------------------
 
-    lines = []
+    analysis = analyze_hallucinations(
+        text,
+        threshold=REPETITION_THRESHOLD
+    )
 
-    for line in text.split("\n"):
+    for finding in analysis["findings"]:
+
+        # A formula alone is not hallucination.
+        if finding["kind"] == "formula_candidate":
+
+            continue
+
+        warnings.append({
+            "type": finding["kind"],
+            "text": finding["text"],
+            "count": finding["count"],
+            "start": finding["start"],
+            "end": finding["end"],
+            "requires_review": True
+        })
+
+    # --------------------------------------
+    # STEP 3: CHECK CORRUPTED PATTERNS
+    # --------------------------------------
+
+    for line_number, line in enumerate(
+        text.split("\n"),
+        start=1
+    ):
+
+        if not line.strip():
+
+            continue
 
         runs, coverage, diversity = (
             repetition_stats(line)
@@ -161,8 +210,8 @@ def clean_text(raw: str):
             for character in line
         )
 
-        # Remove overwhelmingly repetitive
-        # corrupted mathematical lines.
+        # Detect highly repetitive math loops.
+        # Preserve the original until verified.
 
         if (
             len(line) >= MIN_CORRUPT_LENGTH
@@ -175,214 +224,158 @@ def clean_text(raw: str):
             )
         ):
 
-            record(
-                "corrupted_math_loop",
-                line,
-                coverage=round(coverage, 3),
-                ngram_diversity=round(diversity, 3)
-            )
+            warnings.append({
+                "type": "corrupted_math_loop",
+                "line_number": line_number,
+                "text": line,
+                "coverage": round(coverage, 3),
+                "ngram_diversity": round(
+                    diversity, 3
+                ),
+                "requires_review": True
+            })
 
             continue
 
-        # Remove likely generated descriptions.
+        # Detect possible generated descriptions.
 
         if (
             DESCRIPTION.fullmatch(line.strip())
-            and re.search(
-                r'\b(?:contains|shows|depicts|'
-                r'checkmark|square|rectangle|'
-                r'background|foreground)\b',
-                line,
-                re.I
-            )
+            and DESCRIPTION_KEYWORDS.search(line)
         ):
 
-            record(
-                "likely_generated_description",
-                line
-            )
+            warnings.append({
+                "type": "likely_generated_description",
+                "line_number": line_number,
+                "text": line,
+                "requires_review": True
+            })
 
-            continue
+        # Detect repetitive character sequences.
 
-        # Preserve potentially genuine formulas.
+        if runs:
 
-        if math_like:
-
-            if runs or re.search(
-                r'\b(?:equation|formula|function)\b',
-                line,
-                re.I
-            ):
-
-                warnings.append({
-                    "type": "unverified_math_content",
-                    "text": line
-                })
-
-            lines.append(line)
-
-            continue
-
-        # Collapse repeated alphabetic sequences.
-
-        def collapse(match):
-
-            unit = match.group(1)
-
-            # Preserve numeric identifiers and
-            # punctuation-only patterns.
-
-            if (
-                any(c.isdigit() for c in unit)
-                or not any(c.isalpha() for c in unit)
-            ):
-
-                warnings.append({
-                    "type": "unverified_repetition",
-                    "text": match.group()
-                })
-
-                return match.group()
-
-            record(
-                "repeated_sequence",
-                match.group(),
-                unit
-            )
-
-            return unit
-
-        lines.append(
-            LOOP.sub(collapse, line)
-        )
-
-    text = "\n".join(lines)
+            warnings.append({
+                "type": "repeated_sequence",
+                "line_number": line_number,
+                "text": line,
+                "coverage": round(coverage, 3),
+                "requires_review": True
+            })
 
     # --------------------------------------
-    # STEP 3: PROTECT MATHEMATICAL BLOCKS
+    # STEP 4: DETECT DUPLICATE CONTENT
     # --------------------------------------
-
-    protected_ranges = [
-        match.span()
-        for match in FORMULA.finditer(text)
-    ]
 
     seen_blocks = set()
     seen_sentences = set()
 
-    result = []
-
-    # --------------------------------------
-    # STEP 4: DUPLICATE CONTENT REMOVAL
-    # --------------------------------------
-
-    for match in re.finditer(
-        r'\S(?:[\s\S]*?)(?=\n[ \t]*\n|\Z)'
-        r'|\S(?=\Z)',
+    blocks = re.split(
+        r"\n[ \t]*\n",
         text
-    ):
+    )
 
-        block = match.group().strip()
+    for block in blocks:
 
-        if not block:
-            continue
+        key = " ".join(block.split())
 
-        # Preserve formula-bearing blocks.
-
-        if (
-            MATH.search(block)
-            or any(
-                start < match.end()
-                and end > match.start()
-                for start, end in protected_ranges
-            )
-        ):
-
-            result.append(block)
+        if not key:
 
             continue
 
         # Detect duplicate paragraphs.
 
-        key = " ".join(block.split())
+        if len(key) >= 20:
 
-        if len(key) >= 20 and key in seen_blocks:
+            if key in seen_blocks:
 
-            record(
-                "duplicate_paragraph",
-                block
-            )
+                warnings.append({
+                    "type": "duplicate_paragraph",
+                    "text": block,
+                    "requires_review": True
+                })
 
-            continue
-
-        seen_blocks.add(key)
+            seen_blocks.add(key)
 
         # Detect duplicate sentences.
 
-        parts = re.split(
-            r'(?<=[.!?।॥])(?=\s|$)',
+        sentences = re.split(
+            r"(?<=[.!?।॥])(?=\s|$)",
             block
         )
 
-        kept = []
+        for sentence in sentences:
 
-        for part in parts:
-
-            key = " ".join(part.split())
+            sentence_key = " ".join(
+                sentence.split()
+            )
 
             if (
-                len(key) >= 12
-                and key.endswith(
+                len(sentence_key) >= 12
+                and sentence_key.endswith(
                     (".", "!", "?", "।", "॥")
                 )
             ):
 
-                if key in seen_sentences:
+                if sentence_key in seen_sentences:
 
-                    record(
-                        "duplicate_sentence",
-                        part
-                    )
+                    warnings.append({
+                        "type": "duplicate_sentence",
+                        "text": sentence.strip(),
+                        "requires_review": True
+                    })
 
-                    continue
+                seen_sentences.add(sentence_key)
 
-                seen_sentences.add(key)
+    # --------------------------------------
+    # STEP 5: REDUCE CONFIRMED REPETITIONS
+    # --------------------------------------
 
-            kept.append(part)
+    if confirmed_repetitions:
 
-        result.append(
-            "".join(kept).strip()
+        reduced = reduce_repetitions(
+            text,
+            confirmed=True,
+            threshold=REPETITION_THRESHOLD
         )
 
-    # --------------------------------------
-    # STEP 5: GENERATE CLEANED TEXT
-    # --------------------------------------
+        if reduced != text:
 
-    cleaned = "\n\n".join(
-        block
-        for block in result
-        if block
-    ).strip()
-
-    # --------------------------------------
-    # STEP 6: REMAINING LOOP VALIDATION
-    # --------------------------------------
-
-    for line in cleaned.splitlines():
-
-        _, coverage, diversity = (
-            repetition_stats(line)
-        )
-
-        if (
-            len(line) >= MIN_CORRUPT_LENGTH
-            and coverage >= MIN_LOOP_COVERAGE
-        ):
-
-            warnings.append({
-                "type": "remaining_loop",
-                "text": line,
-                "coverage": round(coverage, 3)
+            changes.append({
+                "type": "confirmed_repetition_reduction",
+                "before_characters": len(text),
+                "after_characters": len(reduced),
+                "removed_characters": (
+                    len(text) - len(reduced)
+                )
             })
 
+            text = reduced
+
+    # --------------------------------------
+    # STEP 6: RETURN CLEANED TEXT
+    # --------------------------------------
+
+    cleaned = normalize_text(text)
+
     return cleaned, changes, warnings
+
+
+# ==========================================
+# DETAILED CLEANING REPORT
+# ==========================================
+
+def process_text(raw):
+
+    cleaned, changes, warnings = clean_text(raw)
+
+    return {
+        "raw_text": raw,
+        "cleaned_text": cleaned,
+        "raw_characters": len(raw),
+        "cleaned_characters": len(cleaned),
+        "modified": raw != cleaned,
+        "requires_review": bool(warnings),
+        "changes": changes,
+        "warnings": warnings
+    }

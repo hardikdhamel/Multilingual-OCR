@@ -1,6 +1,8 @@
 
 import json
 import re
+import os
+import tempfile
 
 from pathlib import Path
 from datetime import datetime
@@ -8,8 +10,10 @@ from uuid import uuid4
 
 from config import OUTPUT_DIR
 
-from prompts.translation_prompt import (
-    SUPPORTED_CODES
+from prompts.translation_prompt import SUPPORTED_CODES
+from utils.hallucination_detector import (
+    FORMULA,
+    analyze_hallucinations
 )
 
 
@@ -48,6 +52,27 @@ def create_output_directory(image_path):
     )
 
     return output_dir
+
+
+# ==========================================
+# DUPLICATE JSON KEY VALIDATION
+# ==========================================
+
+def unique_object(pairs):
+
+    result = {}
+
+    for key, value in pairs:
+
+        if key in result:
+
+            raise ValueError(
+                f"Duplicate JSON key: {key}"
+            )
+
+        result[key] = value
+
+    return result
 
 
 # ==========================================
@@ -91,6 +116,11 @@ def write_json(data: dict, output_path):
 # LOAD INPUT JSON
 # ==========================================
 
+
+# ==========================================
+# LOAD INPUT JSON
+# ==========================================
+
 def load_input_json(json_path):
 
     json_path = Path(json_path)
@@ -107,7 +137,10 @@ def load_input_json(json_path):
         encoding="utf-8-sig"
     ) as file:
 
-        data = json.load(file)
+        data = json.load(
+            file,
+            object_pairs_hook=unique_object
+        )
 
     if not isinstance(data, dict):
 
@@ -134,6 +167,35 @@ def load_input_json(json_path):
 
         raise ValueError(
             "Text must be a string."
+        )
+
+    status = data.get("status")
+
+    if status in {
+        "failed",
+        "incomplete",
+        "no_text"
+    }:
+
+        raise ValueError(
+            f"OCR output is not ready: {status}"
+        )
+
+    pending = data.get("pending_segments", 0)
+
+    if (
+        type(pending) is not int
+        or pending < 0
+    ):
+
+        raise ValueError(
+            "Invalid pending segment count."
+        )
+
+    if pending > 0:
+
+        raise ValueError(
+            "OCR processing is not finished."
         )
 
     if not data["text"].strip():
@@ -266,13 +328,16 @@ def save_ocr_diagnostics(
 # VALIDATE FINAL JSON
 # ==========================================
 
-def validate_final_result(data: dict):
 
-    if not isinstance(data, dict):
+# ==========================================
+# VALIDATE FINAL JSON
+# ==========================================
 
-        raise ValueError(
-            "Final result must be a dictionary."
-        )
+def validate_final_result(
+    data,
+    expected_text=None,
+    expected_image=None
+):
 
     expected_fields = {
         "image",
@@ -282,35 +347,33 @@ def validate_final_result(data: dict):
         "en"
     }
 
+    if not isinstance(data, dict):
+
+        raise ValueError(
+            "Final result must be a dictionary."
+        )
+
     if set(data.keys()) != expected_fields:
 
         raise ValueError(
             "Final JSON structure is invalid."
         )
 
-    for field in [
-        "image",
-        "lang",
-        "lang_code",
-        "text"
-    ]:
+    for field in expected_fields:
 
-        if (
-            not isinstance(data[field], str)
-            or not data[field].strip()
-        ):
+        if not isinstance(data[field], str):
 
             raise ValueError(
                 f"Invalid value for {field}."
             )
 
-    if data["lang"] not in SUPPORTED_CODES:
+    if not data["image"].strip():
 
         raise ValueError(
-            "Unsupported language code."
+            "Image filename is empty."
         )
 
-    if data["lang_code"] not in SUPPORTED_CODES:
+    if data["lang"] not in SUPPORTED_CODES:
 
         raise ValueError(
             "Unsupported language code."
@@ -322,18 +385,232 @@ def validate_final_result(data: dict):
             "Language codes do not match."
         )
 
-    if data["en"] is not None:
+    # Protect original image filename.
 
-        if (
-            not isinstance(data["en"], str)
-            or not data["en"].strip()
-        ):
+    if (
+        expected_image is not None
+        and data["image"] != expected_image
+    ):
 
-            raise ValueError(
-                "Invalid English translation."
-            )
+        raise ValueError(
+            "Original image filename changed."
+        )
+
+    # Protect cleaned OCR source text.
+
+    if (
+        expected_text is not None
+        and data["text"] != expected_text
+    ):
+
+        raise ValueError(
+            "Original OCR text changed."
+        )
+
+    if not data["text"].strip():
+
+        raise ValueError(
+            "OCR text is empty."
+        )
+
+    if not data["en"].strip():
+
+        raise ValueError(
+            "English translation is empty."
+        )
+
+    # English source should not be rewritten.
+
+    if (
+        data["lang_code"] == "en"
+        and data["en"] != data["text"]
+    ):
+
+        raise ValueError(
+            "English source text was modified."
+        )
 
     return data
+
+
+
+# ==========================================
+# TRANSLATION QUALITY ANALYSIS
+# ==========================================
+
+def analyze_final_result(
+    data,
+    expected_text=None,
+    expected_image=None
+):
+
+    validate_final_result(
+        data,
+        expected_text=expected_text,
+        expected_image=expected_image
+    )
+
+    warnings = []
+
+    source = data["text"]
+    translation = data["en"]
+
+    # Analyze OCR source.
+
+    source_analysis = analyze_hallucinations(
+        source
+    )
+
+    if source_analysis["requires_review"]:
+
+        warnings.append({
+            "type": "suspicious_ocr_content",
+            "message": (
+                "Suspicious OCR patterns detected."
+            ),
+            "findings": source_analysis["findings"]
+        })
+
+    # Analyze translated text.
+
+    translation_analysis = analyze_hallucinations(
+        translation
+    )
+
+    if translation_analysis["requires_review"]:
+
+        warnings.append({
+            "type": "suspicious_translation",
+            "message": (
+                "Suspicious translation patterns detected."
+            ),
+            "findings": translation_analysis["findings"]
+        })
+
+    # Detect possibly added formulas.
+
+    for match in FORMULA.finditer(translation):
+
+        formula = match.group()
+
+        if formula not in source:
+
+            warnings.append({
+                "type": "possible_added_formula",
+                "text": formula,
+                "requires_review": True
+            })
+
+    return {
+        "image": data["image"],
+        "valid": True,
+        "requires_review": bool(warnings),
+        "source_characters": len(source),
+        "translation_characters": len(translation),
+        "source_analysis": source_analysis,
+        "translation_analysis": translation_analysis,
+        "warnings": warnings
+    }
+
+
+# ==========================================
+# ATOMIC JSON WRITING
+# ==========================================
+
+def write_json_file(data, output_path):
+
+    output_path = Path(output_path)
+
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    temp_path = None
+
+    try:
+
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=output_path.parent,
+            suffix=".tmp",
+            delete=False
+        ) as file:
+
+            temp_path = Path(file.name)
+
+            json.dump(
+                data,
+                file,
+                ensure_ascii=False,
+                indent=4,
+                allow_nan=False
+            )
+
+        os.replace(
+            temp_path,
+            output_path
+        )
+
+    finally:
+
+        if (
+            temp_path is not None
+            and temp_path.exists()
+        ):
+
+            temp_path.unlink()
+
+    return output_path
+
+
+# ==========================================
+# SAVE TEXT PRESENCE REPORT
+# ==========================================
+
+def save_text_presence_report(
+    data,
+    output_dir
+):
+
+    return write_json_file(
+        data,
+        Path(output_dir)
+        / "text_presence_report.json"
+    )
+
+
+# ==========================================
+# SAVE HALLUCINATION REPORT
+# ==========================================
+
+def save_hallucination_report(
+    data,
+    output_dir
+):
+
+    return write_json_file(
+        data,
+        Path(output_dir)
+        / "hallucination_report.json"
+    )
+
+
+# ==========================================
+# SAVE OUTPUT VALIDATION REPORT
+# ==========================================
+
+def save_validation_report(
+    data,
+    output_dir
+):
+
+    return write_json_file(
+        data,
+        Path(output_dir)
+        / "validation_report.json"
+    )
 
 
 # ==========================================

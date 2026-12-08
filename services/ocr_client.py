@@ -46,6 +46,11 @@ class OCREmptyTextError(OCRServiceError):
 # EXTRACT TEXT FROM OCR RESPONSE
 # ==========================================
 
+
+# ==========================================
+# EXTRACT TEXT FROM OCR RESPONSE
+# ==========================================
+
 def extract_ocr_text(result: dict) -> str:
 
     if not isinstance(result, dict):
@@ -54,29 +59,98 @@ def extract_ocr_text(result: dict) -> str:
             "Invalid OCR response structure."
         )
 
-    # Priority 1: Markdown output
-    text = (result.get("markdown") or "").strip()
+    supported_fields = {
+        "markdown",
+        "blocks",
+        "text"
+    }
 
-    # Priority 2: Text blocks
-    if not text:
+    if not supported_fields.intersection(result):
 
-        text = "\n\n".join(
-            (block.get("text") or "").strip()
-            for block in (result.get("blocks") or [])
+        raise OCRResponseError(
+            "OCR response contains no recognized text fields."
         )
 
-    # Priority 3: Plain text
-    if not text:
+    # Validate direct text fields.
 
-        text = (result.get("text") or "").strip()
+    for field in ("markdown", "text"):
 
-    if not text:
+        if field in result:
 
-        raise OCREmptyTextError(
-            "OCR completed but no text was extracted."
-        )
+            value = result[field]
 
-    return text
+            if (
+                value is not None
+                and not isinstance(value, str)
+            ):
+
+                raise OCRResponseError(
+                    f"Invalid OCR field: {field}"
+                )
+
+    # Priority 1: Markdown.
+
+    markdown = result.get("markdown") or ""
+
+    if markdown.strip():
+
+        return markdown
+
+    # Priority 2: Text blocks.
+
+    blocks = result.get("blocks")
+
+    if blocks is not None:
+
+        if not isinstance(blocks, list):
+
+            raise OCRResponseError(
+                "Invalid OCR blocks structure."
+            )
+
+        texts = []
+
+        for block in blocks:
+
+            if not isinstance(block, dict):
+
+                raise OCRResponseError(
+                    "Invalid OCR block."
+                )
+
+            block_text = block.get("text")
+
+            if block_text is None:
+
+                continue
+
+            if not isinstance(block_text, str):
+
+                raise OCRResponseError(
+                    "Invalid OCR block text."
+                )
+
+            if block_text.strip():
+
+                texts.append(block_text)
+
+        if texts:
+
+            return "\n\n".join(texts)
+
+    # Priority 3: Direct text.
+
+    text = result.get("text") or ""
+
+    if text.strip():
+
+        return text
+
+    # Valid response, but no extracted text.
+
+    raise OCREmptyTextError(
+        "OCR completed but no text was extracted."
+    )
 
 
 # ==========================================
