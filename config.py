@@ -74,3 +74,10 @@ def validate_config(require_urls=True):
         )
 
     return True
+
+
+# ==========================================
+# LAYOUT SEGMENTATION CONFIGURATION
+# ==========================================
+
+ENABLE_LAYOUT_SEGMENTATION = True

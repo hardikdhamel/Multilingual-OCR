@@ -18,8 +18,7 @@ from services.ollama_client import (
 
 from utils.segmentation import (
     load_image,
-    segment_image,
-    save_segments
+    generate_segments,
 )
 
 from utils.preprocessing import prepare_ocr_image
@@ -943,23 +942,30 @@ def process_image(
     )
 
     # ======================================
-    # STEP 2: SEGMENTATION
+    # STEP 2: IMAGE SEGMENTATION
     # ======================================
 
     print("\n[1/4] Segmenting image...")
 
+    segmentation_started = time.perf_counter()
+
     image = load_image(image_path)
 
-    regions, analysis = segment_image(
-        image
+    segments_dir = generate_segments(
+        image=image,
+        image_path=image_path,
+        output_dir=output_dir
     )
 
-    segments_dir = save_segments(
-        image,
-        regions,
-        image_path,
-        analysis,
-        output_dir / "segments"
+    segmentation_seconds = round(
+        time.perf_counter() - segmentation_started,
+        3
+    )
+
+    print(
+        "Segmentation completed in:",
+        segmentation_seconds,
+        "seconds"
     )
 
     # ======================================

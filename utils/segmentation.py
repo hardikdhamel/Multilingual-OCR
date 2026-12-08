@@ -3,6 +3,10 @@ import cv2
 import numpy as np
 import json
 from pathlib import Path
+from config import ENABLE_LAYOUT_SEGMENTATION
+from layout_modules.layout_segmentation import (
+    segment_layout
+)
 
 MAX_DEPTH = 8
 MAX_SEGMENTS = 32
@@ -799,3 +803,67 @@ def save_segments(
         )
 
     return image_output_dir
+
+
+# ==========================================
+# SEGMENTATION ROUTER
+# ==========================================
+
+def generate_segments(
+    image,
+    image_path,
+    output_dir
+):
+
+    image_path = Path(image_path)
+    output_dir = Path(output_dir)
+
+    segments_dir = output_dir / "segments"
+
+    segments_dir.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    # ======================================
+    # NEW LAYOUT SEGMENTATION
+    # ======================================
+
+    if ENABLE_LAYOUT_SEGMENTATION:
+
+        print("\n" + "=" * 55)
+        print("LAYOUT-AWARE SEGMENTATION")
+        print("=" * 55)
+
+        metadata = segment_layout(
+            image=image,
+            image_path=image_path,
+            segments_dir=segments_dir
+        )
+
+        print(
+            "Total segments:",
+            metadata["total_segments"]
+        )
+
+        return segments_dir
+
+    # ======================================
+    # PREVIOUS SEGMENTATION
+    # ======================================
+
+    print("\n" + "=" * 55)
+    print("PREVIOUS SEGMENTATION METHOD")
+    print("=" * 55)
+
+    regions, analysis = segment_image(image)
+
+    segments_dir = save_segments(
+        image,
+        regions,
+        image_path,
+        analysis,
+        segments_dir
+    )
+
+    return segments_dir
