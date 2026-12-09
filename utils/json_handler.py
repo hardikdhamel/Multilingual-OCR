@@ -641,3 +641,79 @@ def save_json(
         data,
         output_path
     )
+
+
+# ==========================================
+# FORMAT TEXT LINE BY LINE
+# ==========================================
+
+def format_line_by_line(text: str) -> str:
+
+    lines = []
+
+    for paragraph in text.splitlines():
+
+        paragraph = paragraph.strip()
+
+        if not paragraph:
+            continue
+
+        sentences = re.split(
+            r"(?<=[.!?।॥])\s+",
+            paragraph
+        )
+
+        for sentence in sentences:
+
+            sentence = sentence.strip()
+
+            if sentence:
+                lines.append(sentence)
+
+    return "\n".join(lines)
+
+
+# ==========================================
+# SAVE FINAL RESULT AS TEXT FILE
+# ==========================================
+
+def save_final_text(data: dict, output_dir):
+
+    output_dir = Path(output_dir)
+
+    output_dir.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    output_path = output_dir / "final_result.txt"
+
+    original_text = format_line_by_line(
+        data["text"]
+    )
+
+    translated_text = format_line_by_line(
+        data["en"]
+    )
+
+    content = (
+        "=" * 70 + "\n"
+        "ORIGINAL TEXT\n"
+        + "=" * 70 + "\n\n"
+        + original_text
+        + "\n\n"
+        + "=" * 70 + "\n"
+        "ENGLISH TRANSLATION\n"
+        + "=" * 70 + "\n\n"
+        + translated_text
+        + "\n"
+    )
+
+    output_path.write_text(
+        content,
+        encoding="utf-8"
+    )
+
+    print(f"Final text saved: {output_path}")
+
+    return output_path

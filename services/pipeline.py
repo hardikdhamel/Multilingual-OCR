@@ -44,7 +44,8 @@ from utils.json_handler import (
     analyze_final_result,
     validate_final_result,
     write_json_file,
-    save_json
+    save_json,
+    save_final_text,
 )
 
 
@@ -864,6 +865,12 @@ def process_json(
         final,
         json_path,
         output_dir=output_dir
+    )
+
+    # Save original and translated text
+    save_final_text(
+        final,
+        output_dir
     )
 
     print("\n========== FINAL RESULT ==========")
